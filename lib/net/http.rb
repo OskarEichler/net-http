@@ -1139,7 +1139,12 @@ module Net   #:nodoc:
       #   http.read_timeout   # => 1
       #   http.write_timeout  # => 1
       #
-      attr_accessor :default_configuration
+      attr_writer :default_configuration
+
+      def default_configuration
+        return @default_configuration if instance_variable_defined?(:@default_configuration)
+        superclass.default_configuration if superclass.respond_to?(:default_configuration)
+      end
     end
 
     # Creates a new \Net::HTTP object for the specified server address,
@@ -2433,6 +2438,12 @@ module Net   #:nodoc:
     IDEMPOTENT_METHODS_ = %w/GET HEAD PUT DELETE OPTIONS TRACE/.freeze # :nodoc:
 
     def transport_request(req)
+      body_stream = req.body_stream
+      body_stream_position = begin
+        body_stream.pos if body_stream && body_stream.respond_to?(:pos)
+      rescue IOError, SystemCallError
+        nil
+      end
       count = 0
       begin
         begin_transport req
@@ -2467,7 +2478,8 @@ module Net   #:nodoc:
              # avoid a dependency on OpenSSL
              defined?(OpenSSL::SSL) ? OpenSSL::SSL::SSLError : IOError,
              Timeout::Error => exception
-        if count < max_retries && IDEMPOTENT_METHODS_.include?(req.method)
+        if count < max_retries && IDEMPOTENT_METHODS_.include?(req.method) &&
+            rewind_body_stream(body_stream, body_stream_position)
           count += 1
           @socket.close if @socket
           debug "Conn close because of error #{exception}, and retry"
@@ -2484,6 +2496,16 @@ module Net   #:nodoc:
       debug "Conn close because of error #{exception}"
       @socket.close if @socket
       raise exception
+    end
+
+    def rewind_body_stream(stream, position)
+      return true unless stream
+      return false unless position && stream.respond_to?(:pos=)
+
+      stream.pos = position
+      true
+    rescue IOError, SystemCallError
+      false
     end
 
     def begin_transport(req)

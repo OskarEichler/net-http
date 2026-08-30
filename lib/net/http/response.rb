@@ -369,16 +369,18 @@ class Net::HTTPResponse
     @read = true
     return if @body.nil?
 
-    case enc = @body_encoding
-    when Encoding, false, nil
-      # Encoding: force given encoding
-      # false/nil: do not force encoding
-    else
-      # other value: detect encoding from body
-      enc = detect_encoding(@body)
-    end
+    if @body.respond_to?(:force_encoding)
+      case enc = @body_encoding
+      when Encoding, false, nil
+        # Encoding: force given encoding
+        # false/nil: do not force encoding
+      else
+        # other value: detect encoding from body
+        enc = detect_encoding(@body)
+      end
 
-    @body.force_encoding(enc) if enc
+      @body.force_encoding(enc) if enc
+    end
 
     @body
   end
@@ -418,13 +420,13 @@ class Net::HTTPResponse
     elsif encoding = check_bom(str)
     else
       encoding = case content_type&.downcase
-      when %r{text/x(?:ht)?ml|application/(?:[^+]+\+)?xml}
+      when %r{\A(?:text/x(?:ht)?ml|application/(?:[^+]+\+)?xml)\z}
         /\A<\?xml[ \t\r\n]+
           version[ \t\r\n]*=[ \t\r\n]*(?:"[0-9.]+"|'[0-9.]*')[ \t\r\n]+
           encoding[ \t\r\n]*=[ \t\r\n]*
           (?:"([A-Za-z][\-A-Za-z0-9._]*)"|'([A-Za-z][\-A-Za-z0-9._]*)')/x =~ str
         encoding = $1 || $2 || Encoding::UTF_8
-      when %r{text/html.*}
+      when %r{\Atext/html\z}
         sniff_encoding(str)
       end
     end
@@ -465,7 +467,7 @@ class Net::HTTPResponse
     require 'strscan'
     ss = StringScanner.new(str)
     catch(:invalid_meta_tag) do
-      if ss.scan_until(/<meta[\t\n\f\r ]*/)
+      if ss.scan_until(/<meta(?=[\t\n\f\r \/>])[\t\n\f\r ]*/i)
         attrs = {} # attribute_list
         got_pragma = false
         need_pragma = nil
@@ -597,22 +599,21 @@ class Net::HTTPResponse
     inflater do |inflate_body_io|
       if chunked?
         read_chunked dest, inflate_body_io
-        return
-      end
+      else
+        @socket = inflate_body_io
 
-      @socket = inflate_body_io
-
-      clen = content_length()
-      if clen
-        @socket.read clen, dest, @ignore_eof
-        return
+        clen = content_length()
+        if clen
+          @socket.read clen, dest, @ignore_eof
+        else
+          clen = range_length()
+          if clen
+            @socket.read clen, dest
+          else
+            @socket.read_all dest
+          end
+        end
       end
-      clen = range_length()
-      if clen
-        @socket.read clen, dest
-        return
-      end
-      @socket.read_all dest
     end
   end
 
@@ -746,4 +747,3 @@ class Net::HTTPResponse
   end
 
 end
-
